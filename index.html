@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>俄罗斯方块</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #111827;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: #e5e7eb;
+    }
+    .game {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+      background: #1f2937;
+      padding: 16px;
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35);
+    }
+    canvas { background: #0b1220; border: 2px solid #334155; }
+    .panel { width: 180px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    .stat { margin: 10px 0; }
+    button {
+      margin-top: 10px;
+      width: 100%;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px;
+      background: #2563eb;
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tip { font-size: 13px; line-height: 1.4; color: #cbd5e1; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="game">
+    <canvas id="board" width="300" height="600" aria-label="俄罗斯方块棋盘"></canvas>
+    <div class="panel">
+      <h1>俄罗斯方块</h1>
+      <div class="stat">分数：<span id="score">0</span></div>
+      <div class="stat">等级：<span id="level">1</span></div>
+      <div class="stat">消行：<span id="lines">0</span></div>
+      <button id="restart">重新开始</button>
+      <div class="tip">
+        操作：← → 移动，↓ 加速，↑ 旋转，空格瞬间下落，P 暂停
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLS = 10;
+    const ROWS = 20;
+    const BLOCK = 30;
+    const LINES_PER_LEVEL = 10;
+
+    const COLORS = {
+      I: '#06b6d4', O: '#facc15', T: '#a855f7', S: '#22c55e',
+      Z: '#ef4444', J: '#3b82f6', L: '#f97316'
+    };
+
+    const SHAPES = {
+      I: [[1,1,1,1]],
+      O: [[1,1],[1,1]],
+      T: [[0,1,0],[1,1,1]],
+      S: [[0,1,1],[1,1,0]],
+      Z: [[1,1,0],[0,1,1]],
+      J: [[1,0,0],[1,1,1]],
+      L: [[0,0,1],[1,1,1]],
+    };
+
+    const canvas = document.getElementById('board');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const levelEl = document.getElementById('level');
+    const linesEl = document.getElementById('lines');
+    const restartBtn = document.getElementById('restart');
+
+    let grid, piece, score, lines, level, dropCounter, dropInterval, lastTime, running, paused;
+
+    function createGrid() {
+      return Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+    }
+
+    function randomPiece() {
+      const types = Object.keys(SHAPES);
+      const type = types[(Math.random() * types.length) | 0];
+      return {
+        type,
+        matrix: SHAPES[type].map(row => [...row]),
+        x: ((COLS / 2) | 0) - 1,
+        y: 0,
+      };
+    }
+
+    function rotate(matrix) {
+      return matrix[0].map((_, i) => matrix.map(row => row[i]).reverse());
+    }
+
+    function collides(g, p) {
+      for (let y = 0; y < p.matrix.length; y++) {
+        for (let x = 0; x < p.matrix[y].length; x++) {
+          if (!p.matrix[y][x]) continue;
+          const ny = p.y + y;
+          const nx = p.x + x;
+          if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+          if (ny >= 0 && g[ny][nx]) return true;
+        }
+      }
+      return false;
+    }
+
+    function merge(g, p) {
+      p.matrix.forEach((row, y) => {
+        row.forEach((v, x) => {
+          if (v && p.y + y >= 0) {
+            g[p.y + y][p.x + x] = p.type;
+          }
+        });
+      });
+    }
+
+    function clearLines() {
+      let cleared = 0;
+      outer: for (let y = ROWS - 1; y >= 0; y--) {
+        for (let x = 0; x < COLS; x++) {
+          if (!grid[y][x]) continue outer;
+        }
+        const removed = grid.splice(y, 1)[0].fill(0);
+        grid.unshift(removed);
+        cleared++;
+        y++;
+      }
+      if (cleared) {
+        const scores = [0, 100, 300, 500, 800];
+        score += scores[cleared] * level;
+        lines += cleared;
+        level = 1 + Math.floor(lines / LINES_PER_LEVEL);
+        dropInterval = Math.max(120, 800 - (level - 1) * 60);
+        syncUI();
+      }
+    }
+
+    function spawn() {
+      piece = randomPiece();
+      piece.x = Math.floor((COLS - piece.matrix[0].length) / 2);
+      piece.y = 0;
+      if (collides(grid, piece)) {
+        running = false;
+        draw();
+        ctx.fillStyle = 'rgba(0,0,0,.65)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 36px sans-serif';
+        ctx.fillText('游戏结束', 65, 290);
+      }
+    }
+
+    function hardDrop() {
+      while (!collides(grid, { ...piece, y: piece.y + 1 })) {
+        piece.y++;
+      }
+      tick();
+    }
+
+    function tick() {
+      piece.y++;
+      if (collides(grid, piece)) {
+        piece.y--;
+        merge(grid, piece);
+        clearLines();
+        spawn();
+      }
+      dropCounter = 0;
+    }
+
+    function move(dir) {
+      piece.x += dir;
+      if (collides(grid, piece)) piece.x -= dir;
+    }
+
+    function spin() {
+      const old = piece.matrix;
+      piece.matrix = rotate(piece.matrix);
+      const kicks = [0, -1, 1, -2, 2];
+      for (const k of kicks) {
+        piece.x += k;
+        if (!collides(grid, piece)) return;
+        piece.x -= k;
+      }
+      piece.matrix = old;
+    }
+
+    function drawCell(x, y, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x * BLOCK, y * BLOCK, BLOCK, BLOCK);
+      ctx.strokeStyle = 'rgba(0,0,0,.35)';
+      ctx.strokeRect(x * BLOCK, y * BLOCK, BLOCK, BLOCK);
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      grid.forEach((row, y) => row.forEach((cell, x) => {
+        if (cell) drawCell(x, y, COLORS[cell]);
+      }));
+      piece.matrix.forEach((row, y) => row.forEach((v, x) => {
+        if (v) drawCell(piece.x + x, piece.y + y, COLORS[piece.type]);
+      }));
+      if (paused) {
+        ctx.fillStyle = 'rgba(0,0,0,.55)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 32px sans-serif';
+        ctx.fillText('已暂停', 95, 295);
+      }
+    }
+
+    function syncUI() {
+      scoreEl.textContent = score;
+      levelEl.textContent = level;
+      linesEl.textContent = lines;
+    }
+
+    function update(time = 0) {
+      const delta = time - lastTime;
+      lastTime = time;
+      if (running && !paused) {
+        dropCounter += delta;
+        if (dropCounter > dropInterval) tick();
+      }
+      draw();
+      requestAnimationFrame(update);
+    }
+
+    function reset() {
+      grid = createGrid();
+      score = 0; lines = 0; level = 1;
+      dropCounter = 0; dropInterval = 800; lastTime = 0;
+      running = true; paused = false;
+      syncUI();
+      spawn();
+    }
+
+    document.addEventListener('keydown', e => {
+      if (!running && e.code !== 'KeyP') return;
+      if (e.code === 'KeyP') { paused = !paused; return; }
+      if (paused) return;
+      if (e.code === 'ArrowLeft') move(-1);
+      else if (e.code === 'ArrowRight') move(1);
+      else if (e.code === 'ArrowDown') tick();
+      else if (e.code === 'ArrowUp') spin();
+      else if (e.code === 'Space') hardDrop();
+    });
+
+    restartBtn.addEventListener('click', reset);
+
+    reset();
+    update();
+  </script>
+</body>
+</html>
